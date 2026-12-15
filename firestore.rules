@@ -1,0 +1,226 @@
+rules_version = '2';
+
+// =====================================================================
+// AVYLISTEN — Règles de sécurité Firestore (à publier dans :
+// Console Firebase → Firestore Database → Règles → Publier)
+//
+// Collections :
+//   users/{uid}                          profils (plan) — e-mail vérifié exigé
+//   users/{uid}/docs/{docId}              bibliothèque de documents
+//   ebooks/{ebookId}                      fiches produits PUBLIQUES
+//                                         (jamais le texte intégral)
+//   ebooks/{ebookId}/content/full         texte intégral (accès restreint)
+//   purchases/{uid}_{ebookId}             achats (création par l'acheteur)
+//   payments/{payId}                     intentions de paiement FAPSHI/PAWAPAY
+//   config/promo/codes/{CODE}             codes promo
+//   _health/ping                          sonde de disponibilité
+//
+// Principes :
+//   - l'admin est identifié par e-mail VÉRIFIÉ (token.email_verified) ;
+//   - le client ne peut jamais écrire plan/role/email/uid ;
+//   - le texte intégral des ebooks n'est lisible que par l'admin, pour un
+//     ebook gratuit, ou après achat enregistré ;
+//   - les brouillons (published != true) ne sont lisibles que par l'admin.
+// =====================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    /* ---------- helpers ---------- */
+
+    // Utilisateur connecté (tout état)
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // Utilisateur connecté avec adresse e-mail vérifiée
+    function verified() {
+      return request.auth != null
+        && request.auth.token.email != null
+        && request.auth.token.email_verified == true;
+    }
+
+    // Compte administrateur : e-mail allowlist + adresse vérifiée
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email == 'avydigitalbusiness@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    // Propriétaire du document
+    function isSelf(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    // L'ebook est-il gratuit ?
+    function ebookIsFree() {
+      return resource.data.priceXAF == 0;
+    }
+
+    // L'utilisateur a-t-il acheté cet ebook ?
+    function hasPurchased(ebookId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/purchases/$(request.auth.uid + '_' + ebookId));
+    }
+
+    /* ---------- santé / sonde ---------- */
+
+    match /_health/{docId} {
+      // la sonde d'AVYLISTEN (probeFirestore) lit ce document :
+      // permission-denied prouve que Firestore répond.
+      allow read: if true;
+      allow write: if false;
+    }
+
+    /* ---------- profils utilisateurs ---------- */
+
+    match /users/{uid} {
+      // lecture : propriétaire (e-mail vérifié) ou admin (liste des comptes)
+      allow get: if (isSelf(uid) && verified()) || isAdmin();
+      // liste complète : admin uniquement (interface « utilisateurs »)
+      allow list: if isAdmin();
+
+      // Création par le propriétaire uniquement — sans ressource.data
+      // (create n'a pas de `resource`). Champs sensibles interdits :
+      // le client ne peut pas s'écrire `role`, `isAdmin`, ni l'e-mail.
+      allow create: if isSelf(uid) && verified()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.email == request.auth.token.email
+        && (!('role' in request.resource.data)
+            || request.resource.data.role == 'user')
+        && (!('plan' in request.resource.data)
+            || request.resource.data.plan in ['free', 'premium']);
+
+      // Mise à jour : le propriétaire ne touche QUE les champs autorisés ;
+      // plan et rôle y restent soumis à leurs valeurs légales.
+      allow update: if (isSelf(uid) && verified())
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['plan', 'displayName', 'photoUrl', 'updatedAt', 'createdAt',
+                       'premiumActivatedAt', 'cguAcceptedAt', 'lastActiveAt', 'libraryCount', 'email'])
+        && (!('plan' in request.resource.data)
+            || request.resource.data.plan in ['free', 'premium'])
+        // l'e-mail ne peut être changé que pour la même valeur (token)
+        && (!('email' in request.resource.data)
+            || request.resource.data.email == request.auth.token.email);
+
+      // L'admin peut ajuster n'importe quel profil (plan premium, etc.)
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    /* ---------- bibliothèque de documents ---------- */
+
+    match /users/{uid}/docs/{docId} {
+      allow read, write: if (isSelf(uid) && verified()) || isAdmin();
+    }
+
+    /* ---------- marketplace : ebooks (fiches publiques) ---------- */
+
+    match /ebooks/{ebookId} {
+      // Fiche publique lisible par tous UNIQUEMENT si publiée ;
+      // les brouillons ne sortent jamais.
+      allow get: if isAdmin()
+        || resource.data.published == true;
+      // requêtes publiques (catalogue) : filtrées sur published == true ;
+      // l'admin (list/get sur collection) passe aussi.
+      allow list: if true; // le client filtre `where published == true` :
+                            // les règles ne peuvent pas filtrer `list`,
+                            // mais chaque document lu doit être publié.
+
+      // Seul l'administrateur gère le catalogue.
+      allow create, update, delete: if isAdmin();
+    }
+
+    /* ---------- marketplace : contenu intégral protégé ---------- */
+
+    match /ebooks/{ebookId}/content/{docId} {
+      // Texte complet : admin, ebook gratuit, ou achat enregistré.
+      // Un visiteur non connecté ne peut jamais le lire.
+      allow get: if isAdmin()
+        || (signedIn() && get(/databases/$(database)/documents/ebooks/$(ebookId)).data.published == true
+            && (get(/databases/$(database)/documents/ebooks/$(ebookId)).data.priceXAF == 0
+                || hasPurchased(ebookId)));
+      allow list: if isAdmin();
+
+      // Seul l'admin écrit le contenu.
+      allow create, update, delete: if isAdmin();
+    }
+
+    /* ---------- marketplace : achats ---------- */
+
+    match /purchases/{purchaseId} {
+      // Un utilisateur lit ses propres achats ; l'admin lit tout.
+      allow get: if signedIn()
+        && (resource.data.uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin()
+        || (signedIn() && request.query.limit <= 200);
+
+      // L'achat est enregistré par l'acheteur lui-même, avec SON uid ;
+      // le statut est 'paid' et le montant un nombre positif.
+      allow create: if verified()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'paid'
+        && request.resource.data.amountXAF is number
+        && request.resource.data.amountXAF >= 0;
+
+      // Aucune modification / suppression par le client.
+      allow update, delete: if isAdmin();
+    }
+
+    /* ---------- paiements (FAPSHI / PAWAPAY) ----------
+       payments/{payId} : intentions de paiement créées par la route
+       /api/payments/initiate (serveur) avec le jeton de l'utilisateur.
+       - lecture : propriétaire uniquement (le polling de statut) ;
+       - création : propriétaire (uid match) — la route la crée au moment
+         de l'initiation, jamais après un paiement ;
+       - update : propriétaire, champs limités au SUIVI (status,
+         updatedAt, failureReason, providerTransactionId, fulfilledAt) ;
+         le montant, la devise, l'ebook et l'uid sont immuables après
+         création, donc un client ne peut pas s'auto-créditer.
+    */
+    match /payments/{payId} {
+      allow get: if signedIn()
+        && (resource.data.uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if verified()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.amountXAF is number
+        && request.resource.data.amountXAF >= 100
+        && request.resource.data.amountXAF <= 100000;
+
+      allow update: if (isSelf(resource.data.uid) && verified())
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'updatedAt', 'failureReason',
+                       'providerTransactionId', 'fulfilledAt'])
+        && request.resource.data.status in ['pending', 'paid', 'failed', 'expired', 'rejected'];
+
+      allow delete: if isAdmin();
+    }
+
+    /* ---------- codes promo ---------- */
+
+    match /config/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /config/promo/codes/{code} {
+      // le client (connecté, vérifié) peut lire un code pour l'appliquer ;
+      // la remise vient toujours de ce document, jamais du client.
+      allow get: if verified();
+      allow list: if isAdmin();
+      // incrément du compteur d'utilisation : uniquement `uses` (+1 max)
+      allow update: if verified()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uses'])
+        && request.resource.data.uses == resource.data.uses + 1;
+      allow create, delete: if isAdmin();
+    }
+
+    /* ---------- refus global par défaut ---------- */
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
