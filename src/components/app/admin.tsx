@@ -1129,7 +1129,7 @@ function EbookEditDialog({
   const [loadingContent, setLoadingContent] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  
+   
   useEffect(() => setForm(draft), [draft]);
 
   // à l'ouverture d'un ebook existant : charger le texte intégral
@@ -1143,7 +1143,7 @@ function EbookEditDialog({
         else if (legacyContentMissing()) setForm((f) => ({ ...f, content: f.content }));
       })
       .finally(() => setLoadingContent(false));
-    
+     
   }, [draft.id]);
 
   const charCount = form.content.length;
