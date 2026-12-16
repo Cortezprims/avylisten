@@ -89,7 +89,7 @@ self.addEventListener('fetch', (event) => {
                   '<title>AVYLISTEN — hors-ligne</title>' +
                   '<body style="font-family:system-ui;display:flex;min-height:100vh;' +
                   'align-items:center;justify-content:center;text-align:center;padding:2rem">' +
-                  '<div><h1>📱 Hors-ligne</h1><p>AVYLISTEN ne peut pas charger cette page sans connexion.</p></div></body></html>',
+                  '<div><h1>📱 Hors-ligne</h1><p>AVYLISTEN ne peut pas charger cette page sans connexion.</p>' +
                   '<p>Les pages déjà visitées restent disponibles.</p></div></body></html>',
                   { headers: { 'Content-Type': 'text/html; charset=utf-8' }, status: 200 }
                 )
