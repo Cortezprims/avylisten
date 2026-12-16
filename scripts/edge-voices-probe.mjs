@@ -851,7 +851,7 @@ async function healthCheck(reason) {
     bytes: c.bytes,
     sha256: c.sha256,
     sameHashAsControl: base ? c.sha256 === base.sha256 : null,
-    sameBytesAsControl: base ? c.bytes === base.bytes : null,
+    sameBytesAsControl: base ? base.bytes === c.bytes : null,
     outcome: c.outcome,
     error: squash(c.error, 200),
     httpStatus: c.httpStatus,
