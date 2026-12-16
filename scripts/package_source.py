@@ -26,16 +26,13 @@ EXCLUDE_FILES = {
 ROOT_FILES = [
     "package.json", "bun.lock", "tsconfig.json", "next.config.ts",
     "tailwind.config.ts", "postcss.config.mjs", "eslint.config.mjs",
-    "components.json", ".gitignore", "Caddyfile", "next-env.d.ts",
-    "firestore.rules",
+    "components.json", ".gitignore", "next-env.d.ts",
+    "firestore.rules", "vercel.json", "PAYMENTS.md", "README.md",
+    ".env.example",
 ]
 
-# Extension of .env : on fournit .env.example sans chemins locaux
-ENV_EXAMPLE = (
-    '# Base de données SQLite (Prisma)\n'
-    '# Créez ce fichier ou ajustez le chemin selon votre installation\n'
-    'DATABASE_URL="file:./db/custom.db"\n'
-)
+# Extension .env.example : le vrai fichier du projet
+ENV_EXAMPLE_PATH = os.path.join(ROOT, ".env.example")
 
 os.makedirs(os.path.dirname(OUT), exist_ok=True)
 if os.path.exists(OUT):
@@ -50,14 +47,7 @@ with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             z.write(p, f"avylisten/{name}")
             count += 1
 
-    # 2. .env.example (remplace le .env qui contient un chemin local)
-    z.writestr("avylisten/.env.example", ENV_EXAMPLE)
-    count += 1
-
-    # 2bis. README d'installation
-    z.write(os.path.join(ROOT, "download", "_readme_archive.md"),
-            "avylisten/README.md")
-    count += 1
+    # 2bis. README et .env.example : déjà inclus via ROOT_FILES
 
     # 3. Arborescence src/, public/, prisma/, scripts/, db/ (dossiers sources)
     for base in ("src", "public", "prisma", "scripts", "db"):

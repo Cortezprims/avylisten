@@ -167,7 +167,7 @@ export default function SocketDemo() {
                         </div>
                       </div>
                     ))
-                  }
+                  )}
                 </div>
               </ScrollArea>
 

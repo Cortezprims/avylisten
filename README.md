@@ -1,231 +1,151 @@
-# Avylisten — Code source complet
+# AVYLISTEN
 
-Application web de lecture audio de documents (Text-To-Speech) développée avec
-**Next.js 16**, **TypeScript**, **Tailwind CSS 4**, **shadcn/ui**, **Prisma** et
-**Firebase**. Boutique d'ebooks intégrée et espace administrateur complet.
+**AVYLISTEN** est une application web de lecture et de synthèse vocale : elle
+transforme vos documents (PDF, DOCX, TXT, MD, images avec OCR) en audio
+naturel grâce à plusieurs moteurs de synthèse vocale, avec une boutique
+d'ebooks, un abonnement Premium, des passerelles Mobile Money et une
+administration complète.
 
-## Contenu de l'archive
+## Fonctionnalités
+
+- **Synthèse vocale multi-moteurs** : moteurs locaux gratuits côté navigateur
+  (Kokoro, voix système, Edge TTS) et moteurs premium côté serveur (OpenAI,
+  ElevenLabs, Azure, Google Cloud — clés fournies par l'administrateur).
+- **Voicestudio** : clonage de voix à partir d'un échantillon, analyse de la
+  voix (genre, âge estimé, tone), lecture des ebooks avec la voix clonée.
+- **Bibliothèque** : import de documents, lecture PDF intégrée (pdf.js),
+  position de lecture mémorisée, synchronisation cloud (Firestore).
+- **Marketplace** : boutique d'ebooks — navigation libre, achat par Mobile
+  Money, import dans la bibliothèque et lecture immédiate en TTS.
+- **Paiements Mobile Money** : FAPSHI (Cameroun, FCFA) et Pawapay (22 pays,
+  devise locale) — voir [PAYMENTS.md](./PAYMENTS.md).
+- **Abonnement Premium** : 1 399 FCFA/mois — voix premium, clonage illimité,
+  export audio, etc. L'administrateur dispose de l'accès Premium complet.
+- **Espace administrateur** : console protégée (session 2 h signée, liée au
+  compte Firebase admin) — gestion des clés API TTS, des ebooks publiés, des
+  prix et du catalogue.
+- **Command palette** (barre de raccourcis `Ctrl/Cmd + K`) : navigation rapide
+  vers toutes les pages, actions et fonctions.
+- **PWA** : installable depuis le navigateur, fonctionne hors ligne
+  (service worker), responsive mobile/tablette/desktop.
+- **Authentification** : email/mot de passe + Google, vérification d'email,
+  réinitialisation de mot de passe, règles Firestore strictes.
+
+## Stack technique
+
+| Couche | Technologie |
+| --- | --- |
+| Front | Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4, shadcn/ui, Radix UI, Zustand, Framer Motion |
+| Synthèse vocale | Web Speech API, Kokoro (WASM navigateur), Edge TTS (SSML), OpenAI / ElevenLabs / Azure / Google Cloud (serveur) |
+| Documents | pdf.js, mammoth (DOCX), react-markdown, OCR (reconnaissance d'images) |
+| Backend | Routes API Next.js (Node.js runtime) — aucune clé secrète côté client |
+| Cloud | Firebase Auth + Firestore (règles strictes : `firestore.rules`) |
+| Paiements | FAPSHI, Pawapay (serveur uniquement) |
+
+## Structure du projet
 
 ```
-avylisten/
 ├── src/
-│   ├── app/                      # Pages Next.js (App Router)
-│   │   ├── page.tsx              # Point d'entrée, routage des écrans
-│   │   ├── layout.tsx            # Layout racine (thème, police, Toaster)
-│   │   ├── globals.css           # Design system (couleurs, thème sombre)
-│   │   └── api/
-│   │       ├── tts/route.ts        # Route TTS unifiée (4 moteurs gratuits + 4 payants)
-│   │       └── admin/
-│   │           ├── keys/route.ts   # Gestion des clés API TTS payantes (admin)
-│   │           └── verify/route.ts # Vérification des identifiants administrateur
+│   ├── app/                    # App Router Next.js
+│   │   ├── api/
+│   │   │   ├── payments/       # initiate, status, providers, webhooks
+│   │   │   ├── admin/          # clés TTS (protégé), vérification session
+│   │   │   ├── tts/            # synthèse serveur (authentifiée)
+│   │   │   ├── extract/        # extraction de texte des documents
+│   │   │   └── voicestudio/    # clonage de voix
+│   │   ├── page.tsx            # point d'entrée (app complète)
+│   │   └── globals.css
 │   ├── components/
-│   │   ├── app/                  # Écrans de l'application
-│   │   │   ├── landing.tsx       # Page d'accueil publique
-│   │   │   ├── auth.tsx          # Inscription / connexion (email + Google)
-│   │   │   ├── cgu.tsx           # Conditions générales d'utilisation
-│   │   │   ├── onboarding.tsx    # Tour de bienvenue
-│   │   │   ├── library.tsx       # Bibliothèque de documents
-│   │   │   ├── upload.tsx        # Import de documents
-│   │   │   ├── player.tsx        # Lecteur audio avec suivi de lecture
-│   │   │   ├── settings.tsx      # Paramètres (voix, vitesse, pitch...)
-│   │   │   ├── pricing.tsx       # Page tarifs (free / premium)
-│   │   │   ├── upgrade.tsx       # Passage Premium
-│   │   │   ├── marketplace.tsx   # Boutique d'ebooks publique + checkout + Mes achats
-│   │   │   ├── admin.tsx         # Espace administrateur (5 onglets)
-│   │   │   ├── shell.tsx         # Coque de navigation (sidebar / header)
-│   │   │   └── logo.tsx          # Logo Avylisten
-│   │   └── ui/                   # Composants shadcn/ui (button, dialog...)
-│   ├── lib/
-│   │   ├── tts-manager.ts        # Gestionnaire multi-moteurs TTS + fallback
-│   │   ├── tts-engines.ts        # Catalogue des 8 moteurs et de toutes les voix
-│   │   ├── tts-keys.ts           # Canal des clés API payantes (stockage serveur)
-│   │   ├── admin-config.ts       # Configuration du compte administrateur
-│   │   ├── admin-auth.ts         # Secret d'API des routes administrateur
-│   │   ├── marketplace.ts        # Ebooks, achats, ventes, codes promo
-│   │   ├── document-parsers.ts   # Parsers PDF, DOCX, TXT, MD, RTF, HTML
-│   │   ├── text-processing.ts    # Nettoyage/segmentation du texte
-│   │   ├── firebase.ts           # Auth + Firestore + fonctions admin
-│   │   ├── store.ts              # Store global Zustand (état + persistance)
-│   │   ├── idb.ts                # Couche IndexedDB (stockage local)
-│   │   ├── plans.ts              # Système freemium (limites, quotas)
-│   │   ├── edge-drm.ts           # Synthèse vocale Edge (Microsoft)
-│   │   └── db.ts                 # Client Prisma
-│   └── hooks/                    # Hooks React (use-mobile, use-toast)
-├── public/
-│   ├── icons/                    # Icônes PWA (192, 512, maskable, apple)
-│   ├── manifest.webmanifest      # Manifeste PWA
-│   ├── sw.js                     # Service worker (offline)
-│   ├── logo.svg                  # Logo vectoriel
-│   └── pdf.worker.min.mjs        # Worker PDF.js (parsing des PDF)
-├── prisma/schema.prisma          # Schéma de base de données
-├── firestore.rules               # Règles de sécurité Firestore (à publier)
-├── scripts/                      # Scripts utilitaires (icônes, tests...)
-├── package.json                  # Dépendances et scripts npm
-├── .env.example                  # Variables d'environnement à configurer
-└── ...                           # Configs TS / Tailwind / ESLint / Next
+│   │   ├── app/                # écrans : landing, auth, library, player,
+│   │   │                       # marketplace, voicestudio, admin, pay-modal…
+│   │   └── ui/                 # composants shadcn/ui
+│   ├── lib/                    # logique : TTS, Firebase, paiements,
+│   │                           # marketplace, plans, auth serveur…
+│   └── hooks/
+├── public/                     # manifest PWA, service worker, icônes*
+│   └── icons/                  # *régénérées par scripts/generate-icons.mjs
+├── scripts/                    # postinstall, génération d'icônes, outils dev
+├── prisma/schema.prisma        # scaffold template (non utilisé au runtime)
+├── firestore.rules              # règles Firestore à déployer
+├── PAYMENTS.md                 # documentation des passerelles de paiement
+└── vercel.json
 ```
 
-## Prérequis
-
-- **Node.js 20+** ou **Bun**
-- Un compte Firebase (gratuit) pour l'authentification et la synchronisation
-
-## Installation
-
-1. Décompressez l'archive puis installez les dépendances :
-
-   ```bash
-   cd avylisten
-   bun install        # ou : npm install
-   ```
-
-2. Copiez le fichier d'environnement et créez la base SQLite :
-
-   ```bash
-   cp .env.example .env
-   mkdir -p db
-   bun run db:generate
-   bun run db:push    # ou : npx prisma db push
-   ```
-
-3. **Configuration Firebase** — ouvrez `src/lib/firebase.ts` et remplacez les
-   constantes de configuration (`firebaseConfig`) par celles de votre projet
-   Firebase (Console Firebase → Paramètres du projet → Vos applications).
-   Activez l'authentification **Email/Mot de passe** et **Google**, puis
-   créez une base **Firestore**.
-
-4. **Règles Firestore** — copiez le contenu de `firestore.rules` dans :
-   Console Firebase → Firestore Database → Règles → Publier.
-   (Voir la section « Règles Firestore » ci-dessous.)
-
-5. Lancez le serveur de développement :
-
-   ```bash
-   bun run dev        # ou : npm run dev
-   ```
-
-   L'application est accessible sur **http://localhost:3000**.
-
-## Compte administrateur
-
-L'espace administrateur est accessible avec :
-
-| Champ | Valeur |
-|---|---|
-| E-mail / Compte Google | `avydigitalbusiness@gmail.com` |
-| Mot de passe | `Savy3377` |
-
-**Important** : créez d'abord ce compte dans Firebase (inscription avec cet
-e-mail et ce mot de passe). La connexion détecte automatiquement l'e-mail
-administrateur et :
-
-- attribue le rôle **Administrateur** (badge dans le menu) ;
-- débloque **toutes les fonctionnalités Premium** (documents illimités, toutes
-  les voix, export MP3, jusqu'à 20 Mo par fichier) ;
-- redirige vers l'**espace administrateur** après connexion.
-
-Dans l'espace admin (5 onglets) :
-- **Vue d'ensemble** : statistiques (ebooks, ventes, revenus, moteurs actifs) ;
-- **Moteurs TTS** : ajoutez vos clés API OpenAI / ElevenLabs / Azure / Google
-  Cloud — elles sont testées par une synthèse réelle, puis le moteur et ses
-  voix sont activés automatiquement dans toute l'application ;
-- **Marketplace** : ajoutez, modifiez, publiez vos ebooks en vente ;
-- **Ventes & promos** : historique des ventes + création de codes promo ;
-- **Utilisateurs** : liste des comptes, donner/retirer Premium.
-
-Surcharge possible via variables d'environnement (recommandé en production) :
+## Démarrage rapide
 
 ```bash
-AVY_ADMIN_EMAIL=avydigitalbusiness@gmail.com
-AVY_ADMIN_PASSWORD=Savy3377
-AVY_ADMIN_SECRET=un-secret-long-et-aleatoire
+npm install          # exécute aussi copy-pdf-worker + génération des icônes
+cp .env.example .env # puis renseigner les clés (facultatives en local)
+npm run dev          # http://localhost:3000
 ```
 
-## Moteurs Text-To-Speech
+Sans aucune clé configurée, l'application fonctionne : voix locales gratuites,
+documents, bibliothèque locale. Les fonctions cloud (sync, marketplace,
+paiements) s'activent dès que Firebase/Auth est joignable et que les clés
+correspondantes existent.
 
-L'application embarque **huit moteurs TTS avec bascule automatique** en cas
-de défaillance (fallback) :
+## Variables d'environnement
 
-| Moteur | Type | Usage |
-|---|---|---|
-| **ElevenLabs** | Payant (clé admin) | Voix ultra-réalistes, multilingues |
-| **OpenAI TTS** | Payant (clé admin) | Voix naturelles (Alloy, Nova, Echo…) |
-| **Azure Speech** | Payant (clé admin) | Centaines de voix neuronales Microsoft |
-| **Google Cloud TTS** | Payant (clé admin) | Voix WaveNet / Neural2 |
-| **AvyVoice Neural (Z.ai)** | Gratuit | Voix neuronales très naturelles |
-| **Voix Edge (Microsoft)** | Gratuit | Denise, Henri, Vivienne… |
-| **Google TTS** | Gratuit | Fiabilité Google, multilingue |
-| **Web Speech** | Navigateur | Hors-ligne, sans quota |
+Voir [`.env.example`](./.env.example) pour la liste complète avec
+commentaires. Les essentielles en production :
 
-Les moteurs payants ne s'activent que lorsque l'administrateur a enregistré
-une clé API valide dans l'espace administrateur. Les clés sont stockées sur
-le serveur (`data/tts-keys.json`, dossier ignoré par git) et ne sont **jamais**
-exposées aux utilisateurs.
+| Variable | Rôle | Obligatoire |
+| --- | --- | --- |
+| `FAPSHI_API_USER` + `FAPSHI_API_KEY` | Passerelle FAPSHI (Cameroun) | Pour les paiements CM |
+| `PAWAPAY_API_TOKEN` | Passerelle Pawapay (JWT) | Pour les paiements (22 pays) |
+| `AVY_ADMIN_EMAIL` + `AVY_ADMIN_PASSWORD` | Connexion espace admin | Recommandé |
+| `AVY_ADMIN_SECRET` | Signature des sessions admin | Recommandé |
+| `AVY_DATA_DIR` | Dossier des données serveur | `/tmp/avy-data` sur Vercel |
+| `FIRESTORE_PROJECT_ID` | Projet Firestore | `avylisten` par défaut |
 
-## Règles Firestore
+> **Sécurité** : aucune clé n'est exposée au navigateur. Tous les appels aux
+> passerelles et aux moteurs TTS payants passent par des routes API serveur.
 
-Le fichier `firestore.rules` est inclus à la racine du projet. Copiez son
-contenu dans Console Firebase → Firestore Database → Règles, puis cliquez
-sur **Publier**. Résumé :
+## Déploiement sur Vercel
 
-- `users/{uid}` : chaque utilisateur lit/modifie **son** profil ; l'admin
-  lit et ajuste tous les profils ;
-- `users/{uid}/docs/*` : bibliothèque privée de chaque utilisateur ;
-- `ebooks/*` : catalogue **public** en lecture (visiteurs non connectés) ;
-  écriture réservée à l'admin ;
-- `purchases/*` : lecture par le propriétaire ou l'admin ; création par
-  l'acheteur avec son uid (prix/statut non falsifiables) ; remboursement
-  réservé à l'admin ;
-- `config/promo/codes/*` : codes promo lisibles à l'achat, créés/supprimés
-  par l'admin ;
-- tout le reste : refus par défaut.
+1. **Importer le dépôt** : [vercel.com/new](https://vercel.com/new) → choisir
+   ce dépôt → framework **Next.js** détecté automatiquement (region `fra1`,
+   install `npm install` via `vercel.json`).
+2. **Environment Variables** (Production + Preview) : voir le tableau
+   ci-dessus. `AVY_DATA_DIR=/tmp/avy-data`.
+3. **Deploy**. Vérifications post-déploiement :
+   - `https://<domaine>/api/payments/providers` → passerelles `enabled: true` ;
+   - installation PWA depuis le navigateur ;
+   - `Ctrl/Cmd + K` → commande palette.
+4. **Webhooks passerelles** (recommandé, le statut est sinon vérifié par
+   polling serveur) :
+   - FAPSHI : `https://<domaine>/api/payments/webhook/fapshi`
+   - Pawapay : `https://<domaine>/api/payments/webhook/pawapay`
+5. **Firestore** : déployer les règles —
+   `firebase deploy --only firestore:rules` (fichier `firestore.rules`).
 
-## Boutique d'ebooks (Marketplace)
+### Notes serverless
 
-- **Publique** : les visiteurs parcourent le catalogue sans compte
-  (recherche, catégories, tris, fiches détaillées avec aperçu gratuit) ;
-- **Achat** : l'utilisateur est redirigé vers l'authentification s'il n'est
-  pas connecté (inscription en 30 secondes), puis checkout (Mobile Money,
-  carte, portefeuille — paiement simulé, branchement PSP en production) ;
-- **Mes achats** : téléchargement du contenu et **import en un clic** dans
-  la bibliothèque pour l'écoute Text-To-Speech.
+- `AVY_DATA_DIR` pointe vers `/tmp` : les données serveur (clés TTS stockées
+  via l'espace admin, échantillons de voix) sont **éphémères** entre les
+  instances. Les données métier (users, ebooks, achats, paiements) sont dans
+  Firestore et persistent. Pour un stockage serveur durable, brancher un
+  stockage managé (voir `src/lib/tts-keys.ts`).
+- SQLite/Prisma (`prisma/schema.prisma`) est un scaffold du template, non
+  utilisé au runtime — aucune base SQL à provisionner.
 
-## Scripts utiles
+## Administration
 
-```bash
-bun run dev         # Développement (http://localhost:3000)
-bun run build       # Build de production
-bun run start       # Serveur de production
-bun run lint        # Vérification ESLint
-bun run db:push     # Synchronise le schéma Prisma avec la base
-```
+- Compte admin par défaut : `AVY_ADMIN_EMAIL` (sinon le compte Firebase
+  configuré dans `src/lib/admin-config.ts`).
+- Connexion → session signée 2 h (`AVY_ADMIN_SECRET`), liée à l'UID Firebase
+  admin.
+- L'admin a l'accès Premium complet sans abonnement.
 
-## Comptes et plans
+## Sécurité
 
-- **Plan gratuit** : 3 documents, 1 Mo/fichier, 50 000 caractères,
-  15 min/mois de voix PRO, 3 marque-pages ;
-- **Plan Premium** : illimité (2900 FCFA/mois ou 29 000 FCFA/an) ;
-- **Administrateur** : tous les droits Premium, gratuitement et sans limite ;
-- Les limites exactes sont définies dans `src/lib/plans.ts`.
+- Règles Firestore strictes (`firestore.rules`) : textes intégraux des ebooks
+  payants dans une sous-collection réservée (admin + acheteurs), journal
+  `payments/{id}` immuable côté client, champ `plan` non falsifiable.
+- Routes TTS serveur authentifiées (quota selon plan).
+- Aucune clé secrète dans le dépôt ni le bundle client (`/data/` est ignoré
+  par git).
 
+## Licence
 
----
-
-## LIVRAISON 2 (10/12/2026) — Voicestudio, design, 1 399 FCFA, PWA
-
-Voir `RAPPORT-MISE-A-JOUR.md` pour le détail. Points clés :
-- Voicestudio complet (profils, mélangeur IA locale Kokoro vérifié, clonage ElevenLabs via clé admin, dictionnaire de prononciation).
-- Premium à 1 399 FCFA/mois partout ; plan effectif admin = Premium.
-- Vérification d'e-mail obligatoire ; mode local supprimé ; mot de passe oublié.
-- Sécurité serveur : sessions admin HMAC (2 h), /api/tts authentifié + quotas, /api/extract anti-SSRF, ebooks : texte intégral dans ebooks/{id}/content/full (lecture : admin/gratuit/achat).
-- +64 voix Edge vérifiées, moteur « Voix IA locale », imports texte/URL/OCR, stats d'écoute, lecture enchaînée, PWA v2 (manifest enrichi, SW offline, install iOS).
-- Vérifié : tsc 0 erreur, eslint 0/0, build OK, curl 401/403, manifest 4 raccourcis, deep links 200.
-- Paiement toujours simulé (brancher un PSP réel dans UpgradeModal pour la production).
-
-
-## LIVRAISON 3 (10/12/2026)
-Clonage de voix natif dans le Voicestudio (analyse locale : hauteur/genre/débit → pitch Edge en demi-tons) — ElevenLabs en option premium. Palette de commandes Ctrl+K, bouton Rechercher, barre d'onglets mobile. Détail : RAPPORT-MISE-A-JOUR.md.
-
-
-## LIVRAISON 4 (12/12/2026)
-Paiements Mobile Money réels : FAPSHI (Cameroun) + PAWAPAY (22 pays) pour la boutique d'ebooks et l'abonnement Premium. Modale partagée, re-vérification serveur auprès de la passerelle, règles Firestore payments, conversion XAF→devise locale, config Vercel (.env.example, PAYMENTS.md). Tests 16/16. Détail : RAPPORT-MISE-A-JOUR.md / PAYMENTS.md.
+Projet privé — © AVYLISTEN / Avy Digital Business. Tous droits réservés.

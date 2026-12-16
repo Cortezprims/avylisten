@@ -2,10 +2,8 @@
 import sharp from 'sharp';
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.join(__dirname, '..');
+const ROOT = path.resolve(import.meta.dirname, '..');
 const ICONS = path.join(ROOT, 'public/icons');
 fs.mkdirSync(ICONS, { recursive: true });
 
