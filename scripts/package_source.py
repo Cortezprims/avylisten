@@ -2,9 +2,7 @@
 """Prépare l'archive ZIP du code source complet de l'application Avylisten.
 
 Crée /home/z/my-project/download/avylisten-code-source.zip contenant tout le
-
 code source nécessaire pour installer et lancer l'application, en excluant
-
 node_modules, .next, .git et les fichiers de build locaux.
 """
 import os
@@ -28,7 +26,7 @@ EXCLUDE_FILES = {
 ROOT_FILES = [
     "package.json", "bun.lock", "tsconfig.json", "next.config.ts",
     "tailwind.config.ts", "postcss.config.mjs", "eslint.config.mjs",
-    "components.json", ".gitignore", "Cad" + "yfile", "next-env.d.ts",
+    "components.json", ".gitignore", "Caddyfile", "next-env.d.ts",
     "firestore.rules",
 ]
 
