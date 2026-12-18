@@ -1,4 +1,4 @@
-# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+# See https://help.github.com/articles/ignoring-files/ for more information about ignoring files.
 
 # dependencies
 node_modules
@@ -32,7 +32,6 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
-!.env.example
 
 # vercel
 .vercel
@@ -55,20 +54,3 @@ server.log
 /data/
 # Skills directory
 /skills/
-# Artefacts locaux / sandbox — non versionnés
-/db/
-/download/
-/upload/
-/test-assets/
-/.research/
-/.zscripts/
-/mini-services/
-/tests/
-Caddyfile
-.env.vercel.txt
-
-# Fichiers générés par le postinstall (régénérés à chaque npm install)
-/public/pdf.worker.min.mjs
-/public/icons/
-/src/app/icon.png
-/src/app/apple-icon.png
