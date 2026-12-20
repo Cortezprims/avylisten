@@ -53,7 +53,7 @@ const VOICED_THRESHOLD = 0.35;
 /** débit de syllabes d'une lecture « normale » à vitesse 1,0 (fr) */
 const NOMINAL_SYLL_PER_SEC = 4.2;
 /** hauteurs typiques des voix neuronales de base (Hz) */
-const BASE_F0 = { F: 200, M: 118 };
+const BASE_F0 = { F: 200, M: 120 }; // identique à EDGE_BASE_F0 (edge-pitch.ts)
 
 /* ---------- analyse ---------- */
 
