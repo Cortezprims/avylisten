@@ -109,9 +109,9 @@ const MONTHS_FR = [
 ];
 
 const CURRENCIES_FR: { src: string; one: string; many: string }[] = [
-  { src: "(?:F\.?\s?CFA|FCFA|XAF|XOF)", one: "franc CFA", many: "francs CFA" },
+  { src: "(?:F\\.?\\s?CFA|FCFA|XAF|XOF)", one: "franc CFA", many: "francs CFA" },
   { src: "(?:€|EUR|euros?)", one: "euro", many: "euros" },
-  { src: "(?:\$|USD|dollars?)", one: "dollar", many: "dollars" },
+  { src: "(?:\\$|USD|dollars?)", one: "dollar", many: "dollars" },
   { src: "(?:£|GBP)", one: "livre sterling", many: "livres sterling" },
 ];
 
@@ -232,7 +232,7 @@ function normalizeFr(input: string): string {
 
   // monnaies : « 1 399 FCFA », « 25,50 € », « 3 000 000 XAF »
   for (const cur of CURRENCIES_FR) {
-    const re = new RegExp(`(${NUM})(?:[,.](\d{1,2}))?\s?${cur.src}(?![A-Za-zÀ-ÿ])`, "gi");
+    const re = new RegExp(`(${NUM})(?:[,.](\\d{1,2}))?\\s?${cur.src}(?![A-Za-zÀ-ÿ])`, "gi");
     t = t.replace(re, (_m, whole: string, cents?: string) => {
       const w = parseGrouped(whole);
       if (Number.isNaN(w)) return _m;
@@ -246,13 +246,13 @@ function normalizeFr(input: string): string {
   }
 
   // pourcentages : « 3,5 % », « 12% »
-  t = t.replace(new RegExp(`(${NUM})(?:[,.](\d+))?\s?%`, "g"), (_m, whole: string, frac?: string) => {
+  t = t.replace(new RegExp(`(${NUM})(?:[,.](\\d+))?\\s?%`, "g"), (_m, whole: string, frac?: string) => {
     return (frac ? decimalToWords(whole, frac) : frNumber(parseGrouped(whole))) + " pour cent";
   });
 
   // unités : « 5 km », « 2,5 kg »
   t = t.replace(
-    new RegExp(`(${NUM})(?:[,.](\d+))?\s?(km|cm|mm|kg|mg|ml|ha|ko|mo|go|m|g|l)\b(?!['’.]\w)`, "g"),
+    new RegExp(`(${NUM})(?:[,.](\\d+))?\\s?(km|cm|mm|kg|mg|ml|ha|ko|mo|go|m|g|l)\\b(?!['’.]\\w)`, "g"),
     (m, whole: string, frac: string | undefined, unit: string) => {
       const words = UNIT_WORDS_FR[unit.toLowerCase()];
       if (!words) return m;
@@ -279,7 +279,7 @@ function normalizeFr(input: string): string {
   );
 
   // entiers restants (avec séparateurs de milliers)
-  t = t.replace(new RegExp(`\b(?:${NUM})\b`, "g"), (m) => {
+  t = t.replace(new RegExp(`\\b(?:${NUM})\\b`, "g"), (m) => {
     const n = parseGrouped(m);
     return Number.isNaN(n) || n > 999_999_999_999_999 ? m : frNumber(n);
   });
