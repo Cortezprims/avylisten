@@ -162,8 +162,10 @@ export interface VoiceProfile {
   createdAt: number;
   updatedAt: number;
   /** profil cloné depuis un enregistrement : "analysis" (natif) | "elevenlabs" */
-  clonedFrom?: "analysis" | "elevenlabs" | string;
+  clonedFrom?: "analysis" | "elevenlabs" | "avyclone" | string;
   providerVoiceId?: string;
+  /** texte lu lors de l'enregistrement (clonage AvyClone) */
+  refText?: string;
   /** résumé de l'analyse vocale (affiché sur la carte du profil) */
   analysis?: { f0Hz: number; gender: "F" | "M"; syllPerSec: number; seconds: number };
   lastUsedAt?: number;
@@ -881,6 +883,8 @@ export const useApp = create<AppState>()(
 
       deleteVoiceProfile: (id) => {
         set({ voiceProfiles: get().voiceProfiles.filter((p) => p.id !== id) });
+        // supprime aussi l'échantillon de voix conservé sur l'appareil (clonage IA)
+        void import("./idb").then((m) => m.idbDeleteVoiceRef(id)).catch(() => null);
       },
 
       setVoiceProfiles: (profiles) => set({ voiceProfiles: profiles }),
