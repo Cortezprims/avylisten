@@ -255,14 +255,18 @@ export function PlayerView() {
     if (!doc) return;
     setExportProgress({ done: 0, total: Math.min(doc.blocks.length, 34) });
     const capped = doc.blocks.slice(0, 34); // ≈ 12 000 caractères max
-    const engine: EngineId = activeProfile?.engine ?? "google";
+    // moteur de l'export : profil actif, sinon moteur choisi (jamais « web » :
+    // la voix du navigateur ne produit pas de fichier audio), sinon Edge
+    const engine: EngineId =
+      activeProfile?.engine ??
+      (prefs.engine !== "auto" && prefs.engine !== "web" ? (prefs.engine as EngineId) : "edge");
     const blob = await exportDocAudio(capped, engine, options, (done, total) =>
       setExportProgress({ done, total })
     );
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    const ext = engine === "kokoro" ? "wav" : "mp3";
+    const ext = engine === "kokoro" || engine === "avyclone" ? "wav" : "mp3";
     a.download = `${doc.title.replace(/[^\w\sÀ-ÿ-]/g, "").slice(0, 60) || "avylisten"}.${ext}`;
     a.click();
     URL.revokeObjectURL(url);
