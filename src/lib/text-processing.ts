@@ -25,7 +25,7 @@ export function cleanText(raw: string): string {
       const s = line.trim();
       if (!s) return true;
       if (/^\d{1,5}$/.test(s)) return false; // numéro de page seul
-      if (/^[-–—_=*·.\s]{4,}$/.test(s)) return false; // séparateur décoratif
+      if (/^[-–—_=*·.•\s]{4,}$/.test(s)) return false; // séparateur décoratif
       return true;
     })
     .join("\n");
@@ -59,7 +59,7 @@ export function markdownToPlain(md: string): string {
 
 /** Coupe un texte en phrases. */
 function splitSentences(text: string): string[] {
-  const matches = text.match(/[^.!?…]+[.!?…]*["'»”\)]*\s*/g);
+  const matches = text.match(/[^.!?…]+[.!?…]*["'»")\]]*\s*/g);
   if (!matches) return text.trim() ? [text.trim()] : [];
   return matches.map((s) => s.trim()).filter(Boolean);
 }
