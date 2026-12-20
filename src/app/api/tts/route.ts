@@ -16,12 +16,16 @@ import crypto from "crypto";
 import { generateSecMsGecV2, EDGE_TRUSTED_CLIENT_TOKEN } from "@/lib/edge-drm";
 import { synthesizeWithKey, type PaidEngineId } from "@/lib/tts-keys";
 import { requireUser, userPlan, enforceQuota, purgeBuckets } from "@/lib/server-auth";
+import { cloneSpeak } from "@/lib/clone-server";
+import { semitonesToEdgeHz } from "@/lib/edge-pitch";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const MAX_TEXT = 1100;
-const PAID_ENGINES = new Set<string>(["openai", "elevenlabs", "azure", "gcloud"]);
+// moteurs réservés au plan Premium : API à clé (coût pour l'administrateur)
+// + AvyClone (calcul sur le serveur de clonage)
+const PAID_ENGINES = new Set<string>(["openai", "elevenlabs", "azure", "gcloud", "avyclone"]);
 
 interface TtsBody {
   engine?: string;
@@ -73,6 +77,7 @@ export async function POST(req: NextRequest) {
   const isPaid = PAID_ENGINES.has(engine);
 
   /* ---- plan : moteurs payants réservés Premium/admin ---- */
+  let premiumUser = user.admin;
   if (isPaid) {
     const idToken = req.headers.get("x-avy-idtoken")?.replace(/^Bearer\s+/i, "").trim() || "";
     const plan = await userPlan(user, idToken);
@@ -80,15 +85,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           error:
-            "Ce moteur vocal nécessite le plan Premium (1 399 FCFA/mois). Les comptes gratuits disposent d'un petit quota d'essai quotidien.",
+            "Ce moteur vocal nécessite le plan Premium (1 399 FCFA/mois).",
         },
         { status: 402 }
       );
     }
+    premiumUser = true;
   }
 
   /* ---- quotas anti-abus ---- */
-  const quotaError = enforceQuota(user.uid, user.admin, text.length, isPaid);
+  const quotaError = enforceQuota(user.uid, user.admin, text.length, isPaid, premiumUser);
   if (quotaError) return quotaError;
   purgeBuckets();
 
@@ -116,6 +122,26 @@ export async function POST(req: NextRequest) {
           headers: {
             "Content-Type": result.contentType,
             "Content-Length": String(result.audio.length),
+            "Cache-Control": "private, max-age=3600",
+          },
+        });
+      }
+      case "avyclone": {
+        if (!voice) {
+          return NextResponse.json({ error: "Aucune voix clonée sélectionnée." }, { status: 400 });
+        }
+        const out = await cloneSpeak(voice, text, lang);
+        if (!out.ok) {
+          return NextResponse.json(
+            { error: out.error, code: out.voiceMissing ? "voice_missing" : "clone_error" },
+            { status: out.voiceMissing ? 404 : out.status }
+          );
+        }
+        return new NextResponse(new Uint8Array(out.audio), {
+          status: 200,
+          headers: {
+            "Content-Type": out.contentType,
+            "Content-Length": String(out.audio.length),
             "Cache-Control": "private, max-age=3600",
           },
         });
@@ -189,18 +215,20 @@ function escapeSsml(text: string): string {
     .replace(/'/g, "&apos;");
 }
 
+// Formats de sortie : 96 kbit/s (nettement plus propre que 48 kbit/s, surtout
+// sur les sifflantes) avec repli automatique si le service le refuse.
+const EDGE_FORMAT_HI = "audio-24khz-96kbitrate-mono-mp3";
+const EDGE_FORMAT_STD = "audio-24khz-48kbitrate-mono-mp3";
+let edgeHiBlockedUntil = 0;
+
 async function ttsEdge(
   text: string,
   voice: string,
   speed: number,
   pitchSt = 0
 ): Promise<NextResponse> {
-  const rate = Math.round((speed - 1) * 100);
-  // décalage de hauteur en demi-tons → variation absolue en Hz autour de
-  // la base de la voix (clonage vocal natif Voicestudio) ; borné par les
-  // limites SSML mesurées (fermeture silencieuse au-delà de ±50 Hz / ±100 %)
-  const st = Math.max(-12, Math.min(12, pitchSt));
-  const hz = Math.round(4 * Math.sign(st) * Math.pow(2, Math.abs(st) / 12) - 4 * Math.sign(st));
+  const rate = Math.max(-50, Math.min(100, Math.round((speed - 1) * 100)));
+  const hz = semitonesToEdgeHz(voice, pitchSt);
   const ssml =
     `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'>` +
     `<voice name='${voice}'>` +
@@ -208,6 +236,28 @@ async function ttsEdge(
     `${escapeSsml(text)}` +
     `</prosody></voice></speak>`;
 
+  let buffer: Buffer | null = null;
+  if (Date.now() >= edgeHiBlockedUntil) {
+    try {
+      buffer = await edgeRequest(ssml, EDGE_FORMAT_HI);
+    } catch {
+      // le format haute qualité est refusé : on n'insiste pas pendant 30 min
+      edgeHiBlockedUntil = Date.now() + 30 * 60_000;
+    }
+  }
+  if (!buffer) buffer = await edgeRequest(ssml, EDGE_FORMAT_STD);
+
+  return new NextResponse(new Uint8Array(buffer), {
+    status: 200,
+    headers: {
+      "Content-Type": "audio/mpeg",
+      "Content-Length": String(buffer.length),
+      "Cache-Control": "private, max-age=3600",
+    },
+  });
+}
+
+function edgeRequest(ssml: string, outputFormat: string): Promise<Buffer> {
   const gec = generateSecMsGecV2(Date.now() / 1000);
   const muid = crypto.randomBytes(16).toString("hex").toUpperCase();
   const url =
@@ -217,7 +267,7 @@ async function ttsEdge(
     `&Sec-MS-GEC=${gec}` +
     `&Sec-MS-GEC-Version=2-143.0.3650.75`;
 
-  return await new Promise<NextResponse>((resolve, reject) => {
+  return new Promise<Buffer>((resolve, reject) => {
     const ws = new WebSocket(url, {
       headers: {
         Pragma: "no-cache",
@@ -233,7 +283,10 @@ async function ttsEdge(
     });
 
     const audioChunks: Buffer[] = [];
-    const done = (fn: () => void) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(failSafe);
       try {
         ws.close();
@@ -242,13 +295,7 @@ async function ttsEdge(
       }
       fn();
     };
-    const failSafe = setTimeout(
-      () =>
-        done(() =>
-          reject(new Error("délai dépassé"))
-        ),
-      20_000
-    );
+    const failSafe = setTimeout(() => finish(() => reject(new Error("délai dépassé"))), 20_000);
 
     ws.on("open", () => {
       ws.send(
@@ -261,7 +308,7 @@ async function ttsEdge(
                     sentenceBoundaryEnabled: "false",
                     wordBoundaryEnabled: "false",
                   },
-                  outputFormat: "audio-24khz-48kbitrate-mono-mp3",
+                  outputFormat,
                 },
               },
             },
@@ -279,37 +326,22 @@ async function ttsEdge(
         if (headerLength > data.length) return;
         const audio = data.subarray(2 + headerLength);
         if (audio.length) audioChunks.push(audio);
-      } else {
-        const msg = data.toString("utf-8");
-        if (msg.includes("Path:turn.end")) {
-          done(() => {
-            const buffer = Buffer.concat(audioChunks);
-            if (!buffer.length) {
-              reject(new Error("aucun audio reçu"));
-              return;
-            }
-            resolve(
-              new NextResponse(new Uint8Array(buffer), {
-                status: 200,
-                headers: {
-                  "Content-Type": "audio/mpeg",
-                  "Content-Length": String(buffer.length),
-                  "Cache-Control": "private, max-age=3600",
-                },
-              })
-            );
-          });
-        }
+      } else if (data.toString("utf-8").includes("Path:turn.end")) {
+        finish(() => {
+          const buffer = Buffer.concat(audioChunks);
+          if (!buffer.length) reject(new Error("aucun audio reçu"));
+          else resolve(buffer);
+        });
       }
     });
 
     ws.on("error", (err: Error) => {
-      done(() => reject(new Error(err.message || "connexion échouée")));
+      finish(() => reject(new Error(err.message || "connexion échouée")));
     });
     ws.on("close", () => {
       // fermeture inattendue avant turn.end
       if (!audioChunks.length) {
-        done(() => reject(new Error("connexion fermée prématurément")));
+        finish(() => reject(new Error("connexion fermée prématurément")));
       }
     });
   });
@@ -351,6 +383,7 @@ export async function GET() {
     service: "AVYLISTEN TTS",
     auth: "header x-avy-idtoken (jeton Firebase ID, adresse vérifiée)",
     engines: [
+      "avyclone (clonage de voix IA open source, plan Premium)",
       "elevenlabs (payant, clé admin, plan Premium)",
       "openai (payant, clé admin, plan Premium)",
       "azure (payant, clé admin, plan Premium)",
