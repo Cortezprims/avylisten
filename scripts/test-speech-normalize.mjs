@@ -4,9 +4,7 @@ import { frNumber, frOrdinal, normalizeForSpeech } from "../src/lib/speech-norma
 let pass = 0, fail = 0;
 const eq = (label, got, want) => {
   if (got === want) pass++;
-  else { fail++; console.log(`✗ ${label}
-   obtenu : ${got}
-   attendu: ${want}`); }
+  else { fail++; console.log(`✗ ${label}\n   obtenu : ${got}\n   attendu: ${want}`); }
 };
 
 // nombres
