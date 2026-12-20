@@ -172,6 +172,8 @@ const buckets = new Map<string, Bucket>();
 const MAX_REQUESTS_PER_MINUTE = 60;
 /** caractères/jour via moteurs payants (clés admin) pour un compte gratuit */
 const FREE_PAID_DAILY_CHARS = 1500;
+/** Plafond quotidien anti-abus des comptes Premium sur les moteurs à clé API / clonage. */
+const PREMIUM_PAID_DAILY_CHARS = 150_000;
 
 export function dayKeyNow(): string {
   const d = new Date();
@@ -187,7 +189,8 @@ export function enforceQuota(
   uid: string,
   admin: boolean,
   chars: number,
-  paidEngine: boolean
+  paidEngine: boolean,
+  premium = false
 ): Response | null {
   const now = Date.now();
   let b = buckets.get(uid);
@@ -210,11 +213,13 @@ export function enforceQuota(
     b.day = { dayKey: today, chars: 0 };
   }
   if (paidEngine && !admin) {
-    if (b.day.chars + chars > FREE_PAID_DAILY_CHARS) {
+    const cap = premium ? PREMIUM_PAID_DAILY_CHARS : FREE_PAID_DAILY_CHARS;
+    if (b.day.chars + chars > cap) {
       return Response.json(
         {
-          error:
-            "Quota quotidien de voix Premium atteint pour votre plan gratuit (reprenez demain ou passez au plan Premium à 1 399 FCFA/mois).",
+          error: premium
+            ? "Plafond quotidien de voix avancées atteint (protection anti-abus). Reprenez demain ou utilisez les voix Edge / IA locale, sans limite."
+            : "Quota quotidien de voix Premium atteint pour votre plan gratuit (reprenez demain ou passez au plan Premium à 1 399 FCFA/mois).",
         },
         { status: 429 }
       );
