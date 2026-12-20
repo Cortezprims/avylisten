@@ -9,6 +9,7 @@ export type EngineId =
   | "openai"
   | "azure"
   | "gcloud"
+  | "avyclone"
   | "zai"
   | "kokoro"
   | "edge"
@@ -112,7 +113,9 @@ export const ENGINES: EngineInfo[] = [
     quality: 5,
     badge: "PRO",
     offline: true,
-    maxChunk: 500,
+    // le modèle ne lit que 510 phonèmes : au-delà, la fin du segment était
+    // coupée silencieusement. 260 caractères ≈ 300-400 phonèmes, avec marge.
+    maxChunk: 260,
   },
   {
     id: "edge",
@@ -147,7 +150,27 @@ export const ENGINES: EngineInfo[] = [
   },
 ];
 
-export const ENGINE_MAP: Record<EngineId, EngineInfo> = ENGINES.reduce(
+/**
+ * Moteurs « cachés » : ils n'apparaissent pas dans les sélecteurs de moteur
+ * (ENGINES) car on n'y accède que via un profil Voicestudio.
+ * AvyClone = clonage de voix neuronal réel (Qwen3-TTS, Apache-2.0) exécuté
+ * sur le serveur de clonage de l'application (dossier clone-server/).
+ */
+export const HIDDEN_ENGINES: EngineInfo[] = [
+  {
+    id: "avyclone",
+    name: "AvyClone — votre voix (IA open source)",
+    short: "AvyClone",
+    description:
+      "Clonage de voix neuronal réel à partir de quelques secondes d'enregistrement (Qwen3-TTS, licence Apache-2.0). Gratuit, sans service payant.",
+    quality: 5,
+    badge: "PRO+",
+    offline: false,
+    maxChunk: 360,
+  },
+];
+
+export const ENGINE_MAP: Record<EngineId, EngineInfo> = [...ENGINES, ...HIDDEN_ENGINES].reduce(
   (acc, e) => {
     acc[e.id] = e;
     return acc;
@@ -258,7 +281,7 @@ const BASE_PERSONAS: PersonaDef[] = [
   { id: "web-pt", engine: "web", lang: "pt", voice: "auto", label: "Voix de l'appareil", gender: "F", desc: "Meilleure voix portugaise installée" },
   // --- Arabe ---
   { id: "edge-zariyah-ar", engine: "edge", lang: "ar", voice: "ar-SA-ZariyahNeural", label: "Zariyah", gender: "F", desc: "Studio, arabe naturelle" },
-  { id: "edge-hamed-ar", engine: "edge", lang: "ar", voice: "ar-SA-HamedNeural", label: "Hamed", gender: "M", desc: "Studio, masculin posé" },
+  { id: "edge-hamed-ar", engin</think> bine, I need to continue carefully. The content parameter must be a single JSON string. I'm in the middle of transcribing chunk 1. Let me continue writing the full push_files call with chunks 1+2+3 concatenated. Actually the tool call format here has already started; I'll resume the content string right where chunk 1 ended (mid-word "engin") and continue with chunk 2. Continuing: e: "edge", lang: "ar", voice: "ar-SA-HamedNeural", label: "Hamed", gender: "M", desc: "Studio, masculin posé" },
   { id: "g-ar", engine: "google", lang: "ar", voice: "ar", label: "Layla G.", gender: "F", desc: "Voix Google arabe" },
   { id: "web-ar", engine: "web", lang: "ar", voice: "auto", label: "Voix de l'appareil", gender: "F", desc: "Meilleure voix arabe installée" },
   // --- Voix IA locale (Kokoro-82M) : exécutée dans le navigateur ---
