@@ -11,7 +11,7 @@ Les 8 fichiers qui bloquaient le build Vercel ont été corrigés et poussés su
 `main` (vérification byte-par-byte faite sur `raw.githubusercontent.com`) :
 
 | # | Fichier | Correctif |
-|---|---------|------------|
+|---|---------|-----------|
 | 1 | `package.json` | Versions de dépendances valides (`@radix-ui/react-collapsible`, `@radix-ui/react-tabs`, …) → `npm install` passe |
 | 2 | `vercel.json` | `framework: nextjs`, `installCommand: npm install`, région `fra1`, `Cache-Control: no-store` sur `/api/payments/*` |
 | 3 | `README.md` | Version corrigée |
@@ -130,7 +130,7 @@ production ressemble à `https://avylisten.vercel.app` (ou
 ## 7. Étape 5 — Vérifications
 
 | Test | Attendu |
-|------|--------|
+|------|---------|
 | `GET https://<domaine>/api` | Réponse JSON de santé |
 | `GET https://<domaine>/api/payments/providers` | Liste des providers actifs (FAPSHI / Pawapay si configurés) |
 | Connexion Firebase depuis l'app | Aucune erreur « domaine non autorisé » |
@@ -142,7 +142,7 @@ production ressemble à `https://avylisten.vercel.app` (ou
 ## 8. Dépannage
 
 | Symptôme | Cause probable / solution |
-|----------|--------------------------|
+|----------|---------------------------|
 | Build échoue sur `npm install` | Vérifier que le dépôt utilisé est bien `Cortezprims/avylisten` @ `main` (correctif `package.json` déjà appliqué) |
 | Build échoue sur `prisma generate` | `DATABASE_URL` absente → ajouter `file:./db/custom.db` |
 | `/api/payments/providers` renvoie `[]` | Variables FAPSHI/PAWAPAY manquantes ou mal orthographiées |
