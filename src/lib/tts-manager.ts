@@ -23,6 +23,9 @@ import { useApp, computePercent, applyPronunciationDict, type VoiceProfile } fro
 import { getLimits, proMinutesLeft } from "./plans";
 import { fbIdToken } from "./firebase";
 import { ensureKokoro, isKokoroReady, kokoroSynthesize, pcmToWav } from "./kokoro-tts";
+import { normalizeForSpeech } from "./speech-normalize";
+import { idbGetVoiceRef } from "./idb";
+import { mergeWavBlobs } from "./wav-utils";
 
 export interface PlaybackOptions {
   engine: EngineOrAuto;
@@ -78,6 +81,32 @@ function subChunksFor(engine: EngineId, block: string): string[] {
   }
   if (rest) out.push(rest);
   return out;
+}
+
+/**
+ * Vitesse déjà appliquée par le moteur lui-même (dans la synthèse). Le
+ * lecteur ne doit pas la rejouer : avant, Edge et les moteurs à clé API
+ * étaient accélérés deux fois (SSML puis playbackRate) — à ×1,5 on
+ * entendait ×2,25.
+ */
+function engineAppliedSpeed(engine: EngineId, rate: number): number {
+  switch (engine) {
+    case "zai":
+    case "edge":
+    case "openai":
+    case "azure":
+    case "gcloud":
+      return rate;
+    case "elevenlabs":
+      return clamp(rate, 0.7, 1.2); // plage acceptée par l'API
+    default:
+      return 1; // google, avyclone : aucun réglage de vitesse côté moteur
+  }
+}
+
+/** Multiplicateur de hauteur (Web Speech) → demi-tons. */
+function pitchMultiplierToSemitones(mult: number): number {
+  return mult > 0 ? 12 * Math.log2(mult) : 0;
 }
 
 let webVoicesReady = false;
@@ -142,6 +171,26 @@ class TtsManager {
   private prefetching = false;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private endedCallback: (() => void) | null = null;
+
+  /**
+   * Texte réellement envoyé au moteur : dictionnaire de prononciation de
+   * l'utilisateur, puis normalisation (chiffres, monnaies, abréviations).
+   * Le texte affiché et surligné reste l'original.
+   */
+  private prepareText(raw: string): string {
+    const withDict = applyPronunciationDict(raw, useApp.getState().dictEntries);
+    return normalizeForSpeech(withDict, this.options?.lang ?? "fr") || withDict;
+  }
+
+  /** Synthétise un segment (hors lecture) : utilisé par l'export audio. */
+  async synthesizeForExport(
+    engine: EngineId,
+    text: string,
+    options: PlaybackOptions
+  ): Promise<Blob> {
+    if (engine === "kokoro") return this.synthesizeKokoro(text, options);
+    return this.fetchAudio(engine, text, options);
+  }
 
   /* ---------- configuration ---------- */
 
@@ -360,8 +409,8 @@ class TtsManager {
 
     const engine = this.chain[this.chainPos];
     const rawBlock = blocks[this.blockIndex];
-    // dictionnaire de prononciation (profils « from → to »)
-    const block = applyPronunciationDict(rawBlock, useApp.getState().dictEntries);
+    // dictionnaire de prononciation + normalisation du texte parlé
+    const block = this.prepareText(rawBlock);
 
     if (this.activeEngine !== engine) {
       const previous = this.activeEngine;
@@ -441,10 +490,11 @@ class TtsManager {
       ? options.voiceProfile.voice
       : null;
     const voice = profileVoice || persona?.voice || "ff_siwis";
-    const key = cacheKey("kokoro", text, voice, options.lang);
+    const kProfile = options.voiceProfile?.engine === "kokoro" ? options.voiceProfile : null;
+    const speed = clamp(kProfile ? kProfile.rate : options.rate, 0.5, 2);
+    const key = cacheKey("kokoro", text, voice, options.lang, 0, speed);
     const cached = blobCache.get(key);
     if (cached) return cached;
-    const speed = clamp(options.rate, 0.5, 2);
     const blob = await kokoroSynthesize(text, {
       voice,
       speed,
@@ -528,7 +578,8 @@ class TtsManager {
       const audio = new Audio(url);
       this.audio = audio;
       audio.volume = clamp(options.volume, 0, 1);
-      audio.playbackRate = clamp(options.rate, 0.5, 2);
+      // la vitesse est déjà appliquée par Kokoro lors de la synthèse
+      audio.playbackRate = 1;
 
       let settled = false;
       const finish = (ok: boolean) => {
@@ -569,15 +620,16 @@ class TtsManager {
       const audio = new Audio(url);
       this.audio = audio;
       audio.volume = clamp(options.volume, 0, 1);
-      if (engine === "zai" || engine === "kokoro") {
-        // la vitesse est appliquée côté moteur (synthèse)
-      } else {
+      // seule la part de vitesse que le moteur n'a pas appliquée est rejouée
+      {
+        const rate = this.effectiveRate(engine, options);
+        const residual = clamp(rate / engineAppliedSpeed(engine, rate), 0.5, 2);
         try {
           audio.preservesPitch = true;
         } catch {
           /* non supporté */
         }
-        audio.playbackRate = clamp(options.rate, 0.5, 2);
+        audio.playbackRate = residual;
       }
 
       let settled = false;
@@ -604,6 +656,12 @@ class TtsManager {
     });
   }
 
+  /** Vitesse voulue pour ce moteur : le profil Voicestudio du moteur prime. */
+  private effectiveRate(engine: EngineId, options: PlaybackOptions): number {
+    const profile = options.voiceProfile?.engine === engine ? options.voiceProfile : null;
+    return clamp(profile ? profile.rate : options.rate, 0.5, 2);
+  }
+
   private async fetchAudio(
     engine: EngineId,
     text: string,
@@ -614,37 +672,40 @@ class TtsManager {
     const profile = options.voiceProfile?.engine === engine ? options.voiceProfile : null;
     const voice = profile?.providerVoiceId || profile?.voice || (persona?.voice ?? "");
     const lang = engine === "google" ? persona?.voice || options.lang : options.lang;
-    const key = cacheKey(
-      engine,
-      text,
-      voice,
-      lang,
-      Math.round(profile?.pitch ?? 0),
-      profile?.rate ?? options.rate
-    );
+    const rate = this.effectiveRate(engine, options);
+
+    // Hauteur (Edge) : le clonage « voix proche » mesure un décalage en
+    // demi-tons (profile.pitchSt). BUG corrigé : on lisait profile.pitch, le
+    // multiplicateur Web Speech (≈ 1), donc la hauteur mesurée n'était jamais
+    // appliquée (toujours +1 demi-ton). Sans pitchSt, on convertit le
+    // multiplicateur du profil (ou du style) en demi-tons.
+    const pitchSt =
+      engine === "edge"
+        ? Math.round(
+            2 *
+              (typeof profile?.pitchSt === "number"
+                ? profile.pitchSt
+                : pitchMultiplierToSemitones(profile?.pitch ?? options.pitch))
+          ) / 2
+        : 0;
+
+    const key = cacheKey(engine, text, voice, lang, pitchSt, rate);
     const cached = blobCache.get(key);
     if (cached) return cached;
 
-    const speed = engine === "zai" ? clamp(options.rate, 0.5, 2) : 1;
-    // clonage vocal natif : le profil Voicestudio porte un décalage de
-    // hauteur (demi-tons) mesuré sur l'enregistrement de l'utilisateur ;
-    // sa vitesse prime sur celle des préférences générales
-    const pitchSt = Math.round(profile?.pitch ?? 0);
-    const rate = profile ? profile.rate : options.rate;
     const body =
       engine === "edge"
-        ? { engine, text, voice, lang, speed: clamp(rate, 0.5, 2), pitchSt }
-        : { engine, text, voice, lang, speed: clamp(rate, 0.5, 2) };
-    // jeton d'identité : la route /api/tts est authentifiée
-    const idToken = (await fbIdToken()) ?? "";
-    const res = await fetch("/api/tts", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(idToken ? { "x-avy-idtoken": idToken } : {}),
-      },
-      body: JSON.stringify(body),
-    });
+        ? { engine, text, voice, lang, speed: rate, pitchSt }
+        : { engine, text, voice, lang, speed: rate };
+    let res = await this.postTts(body);
+
+    // AvyClone : le serveur gratuit s'endort / redémarre et oublie les voix.
+    // On ré-enregistre alors l'échantillon conservé sur cet appareil.
+    if (engine === "avyclone" && res.status === 404 && profile) {
+      const healed = await this.reregisterClone(profile);
+      res = await this.postTts({ ...body, voice: healed });
+    }
+
     if (!res.ok) {
       let detail = "";
       try {
@@ -661,6 +722,43 @@ class TtsManager {
     return blob;
   }
 
+  private async postTts(body: Record<string, unknown>): Promise<Response> {
+    // jeton d'identité : la route /api/tts est authentifiée
+    const idToken = (await fbIdToken()) ?? "";
+    return fetch("/api/tts", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(idToken ? { "x-avy-idtoken": idToken } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+  }
+
+  /** Ré-enregistre sur le serveur de clonage l'échantillon local du profil. */
+  private async reregisterClone(profile: VoiceProfile): Promise<string> {
+    const ref = await idbGetVoiceRef(profile.id).catch(() => undefined);
+    if (!ref) {
+      throw new Error(
+        "L'échantillon de cette voix n'est pas présent sur cet appareil. Ouvrez le Voicestudio et ré-enregistrez votre voix."
+      );
+    }
+    const idToken = (await fbIdToken()) ?? "";
+    const form = new FormData();
+    form.append("audio", ref.blob, "reference.wav");
+    form.append("ref_text", ref.refText);
+    const res = await fetch("/api/voicestudio/clone-free", {
+      method: "POST",
+      headers: idToken ? { "x-avy-idtoken": idToken } : {},
+      body: form,
+    });
+    const data = (await res.json().catch(() => ({}))) as { providerVoiceId?: string; error?: string };
+    if (!res.ok || !data.providerVoiceId) {
+      throw new Error(data.error ?? "Le serveur de clonage ne répond pas.");
+    }
+    return data.providerVoiceId;
+  }
+
   private prefetchNext(engine: EngineId) {
     if (this.prefetching || !this.target || !this.options) return;
     this.prefetching = true;
@@ -669,11 +767,18 @@ class TtsManager {
         this.prefetching = false;
         return; // synthèse locale : pas de préchargement réseau
       }
-      const chunks = subChunksFor(engine, this.target.blocks[this.blockIndex] ?? "");
-      const nextChunk =
-        chunks.length > this.subIndex + 1
-          ? chunks[this.subIndex + 1]
-          : this.target.blocks[this.blockIndex + 1];
+      // même texte que celui qui sera réellement lu (dictionnaire +
+      // normalisation) ; sinon la clé de cache ne correspond pas et le
+      // préchargement est perdu. Segment suivant = 1er sous-segment du
+      // bloc suivant (et non le bloc entier, trop long pour certains moteurs).
+      const current = subChunksFor(engine, this.prepareText(this.target.blocks[this.blockIndex] ?? ""));
+      let nextChunk: string | undefined;
+      if (current.length > this.subIndex + 1) {
+        nextChunk = current[this.subIndex + 1];
+      } else {
+        const nextBlock = this.target.blocks[this.blockIndex + 1];
+        if (nextBlock) nextChunk = subChunksFor(engine, this.prepareText(nextBlock))[0];
+      }
       if (nextChunk) {
         this.fetchAudio(engine, nextChunk, this.options)
           .catch(() => null)
@@ -863,48 +968,30 @@ export async function exportDocAudio(
   options: PlaybackOptions,
   onProgress?: (done: number, total: number) => void
 ): Promise<Blob> {
-  const idToken = (await fbIdToken()) ?? "";
-  const parts: BlobPart[] = [];
+  // Corrections : (1) tous les sous-segments sont exportés (seul le premier
+  // l'était : le reste de chaque bloc était perdu) ; (2) la voix, la vitesse
+  // et la hauteur du lecteur sont respectées ; (3) les WAV (Kokoro,
+  // AvyClone) sont fusionnés en un seul fichier valide au lieu d'être
+  // simplement concaténés avec leurs en-têtes.
+  const lang = options.lang;
+  const wavEngine = engine === "kokoro" || engine === "avyclone";
+  const parts: Blob[] = [];
   const total = blocks.length;
+  const dict = useApp.getState().dictEntries;
   for (let i = 0; i < total; i++) {
-    // dictionnaire de prononciation appliqué à l'export aussi
-    const block = applyPronunciationDict(blocks[i], useApp.getState().dictEntries);
-    const chunk = subChunksFor(engine, block)[0];
-    try {
-      if (engine === "kokoro") {
-        if (!isKokoroReady()) continue;
-        const blob = await kokoroSynthesize(chunk, {
-          voice: options.voiceProfile?.engine === "kokoro" ? options.voiceProfile.voice : "ff_siwis",
-          speed: clamp(options.rate, 0.5, 2),
-          lang: options.lang,
-        });
-        parts.push(blob);
-      } else {
-        const res = await fetch("/api/tts", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(idToken ? { "x-avy-idtoken": idToken } : {}),
-          },
-          body: JSON.stringify({
-            engine,
-            text: chunk,
-            voice: options.voiceProfile?.voice ?? "",
-            lang: options.lang,
-          }),
-        });
-        if (res.ok) {
-          const buf = await res.arrayBuffer();
-          parts.push(buf);
-        }
+    const prepared = normalizeForSpeech(applyPronunciationDict(blocks[i], dict), lang);
+    for (const chunk of subChunksFor(engine, prepared)) {
+      try {
+        if (engine === "kokoro" && !isKokoroReady()) continue;
+        parts.push(await ttsManager.synthesizeForExport(engine, chunk, options));
+      } catch {
+        /* segment ignoré */
       }
-    } catch {
-      /* segment ignoré */
     }
     onProgress?.(i + 1, total);
   }
-  const type = engine === "kokoro" ? "audio/wav" : "audio/mpeg";
-  return new Blob(parts, { type });
+  if (wavEngine) return mergeWavBlobs(parts);
+  return new Blob(parts, { type: "audio/mpeg" });
 }
 
 /** Charge le moteur IA local à la demande (téléchargement ~92 Mo). */
