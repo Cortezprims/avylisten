@@ -110,7 +110,7 @@ export function formatXAF(amount: number): string {
 }
 
 export function isPremiumEngine(engineId: string): boolean {
-  return engineId === "zai" || engineId === "edge" || engineId === "kokoro";
+  return engineId === "zai" || engineId === "edge" || engineId === "kokoro" || engineId === "avyclone";
 }
 
 /** Renvoie la liste des moteurs disponibles pour un plan donné. */

@@ -16,7 +16,7 @@ export function cleanText(raw: string): string {
   let t = raw.replace(/\r\n?/g, "\n");
 
   // Recolle les mots coupés en fin de ligne (césure) : "mot-\nsuite" -> "motsuite"
-  t = t.replace(/([a-zàâçéèêëîïôûùüÿñæœ])-]\n([a-zàâçéèêëîïôûùüÿñæœ])/gi, "$1$2");
+  t = t.replace(/([a-zàâçéèêëîïôûùüÿñæœ])-[ \t]*\n[ \t]*([a-zàâçéèêëîïôûùüÿñæœ])/gi, "$1$2");
 
   // Supprime les numéros de page isolés et les lignes de tirets/points de séparation
   t = t
@@ -25,7 +25,7 @@ export function cleanText(raw: string): string {
       const s = line.trim();
       if (!s) return true;
       if (/^\d{1,5}$/.test(s)) return false; // numéro de page seul
-      if (/^[-–—_=*·.•\s]{4,}$/.test(s)) return false; // séparateur décoratif
+      if (/^[-–—_=*·.\s]{4,}$/.test(s)) return false; // séparateur décoratif
       return true;
     })
     .join("\n");
@@ -59,7 +59,7 @@ export function markdownToPlain(md: string): string {
 
 /** Coupe un texte en phrases. */
 function splitSentences(text: string): string[] {
-  const matches = text.match(/[^.!?…]+[.!?…]*["'»”)\]]*\s*/g);
+  const matches = text.match(/[^.!?…]+[.!?…]*["'»”\)]*\s*/g);
   if (!matches) return text.trim() ? [text.trim()] : [];
   return matches.map((s) => s.trim()).filter(Boolean);
 }
