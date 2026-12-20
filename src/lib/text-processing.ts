@@ -59,7 +59,7 @@ export function markdownToPlain(md: string): string {
 
 /** Coupe un texte en phrases. */
 function splitSentences(text: string): string[] {
-  const matches = text.match(/[^.!?…]+[.!?…]*["'»”\)]\]*\s*/g);
+  const matches = text.match(/[^.!?…]+[.!?…]*["'»”)]\]*\s*/g);
   if (!matches) return text.trim() ? [text.trim()] : [];
   return matches.map((s) => s.trim()).filter(Boolean);
 }
