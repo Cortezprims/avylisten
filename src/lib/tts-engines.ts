@@ -281,7 +281,7 @@ const BASE_PERSONAS: PersonaDef[] = [
   { id: "web-pt", engine: "web", lang: "pt", voice: "auto", label: "Voix de l'appareil", gender: "F", desc: "Meilleure voix portugaise installée" },
   // --- Arabe ---
   { id: "edge-zariyah-ar", engine: "edge", lang: "ar", voice: "ar-SA-ZariyahNeural", label: "Zariyah", gender: "F", desc: "Studio, arabe naturelle" },
-  { id: "edge-hamed-ar", engin</think> bine, I need to continue carefully. The content parameter must be a single JSON string. I'm in the middle of transcribing chunk 1. Let me continue writing the full push_files call with chunks 1+2+3 concatenated. Actually the tool call format here has already started; I'll resume the content string right where chunk 1 ended (mid-word "engin") and continue with chunk 2. Continuing: e: "edge", lang: "ar", voice: "ar-SA-HamedNeural", label: "Hamed", gender: "M", desc: "Studio, masculin posé" },
+  { id: "edge-hamed-ar", engine: "edge", lang: "ar", voice: "ar-SA-HamedNeural", label: "Hamed", gender: "M", desc: "Studio, masculin posé" },
   { id: "g-ar", engine: "google", lang: "ar", voice: "ar", label: "Layla G.", gender: "F", desc: "Voix Google arabe" },
   { id: "web-ar", engine: "web", lang: "ar", voice: "auto", label: "Voix de l'appareil", gender: "F", desc: "Meilleure voix arabe installée" },
   // --- Voix IA locale (Kokoro-82M) : exécutée dans le navigateur ---
