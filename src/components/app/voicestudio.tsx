@@ -29,6 +29,13 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { ChevronDown, ShieldCheck } from "lucide-react";
 import { isKokoroReady } from "@/lib/kokoro-tts";
 import { fbIdToken } from "@/lib/firebase";
+import { idbPutVoiceRef } from "@/lib/idb";
+import {
+  prepareReferenceBlob,
+  readingTextsFor,
+  REF_MAX_SECONDS,
+  type ReferenceQuality,
+} from "@/lib/voice-reference";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -876,6 +883,40 @@ function CloneTab() {
   const chunks = useRef<Blob[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  /* ---- clonage IA réel (AvyClone) + enregistrement guidé ---- */
+  const [prepared, setPrepared] = useState<null | { wav: Blob; quality: ReferenceQuality }>(null);
+  const [preparing, setPreparing] = useState(false);
+  const [readIdx, setReadIdx] = useState(0);
+  const [readExactly, setReadExactly] = useState(true);
+  const [avyStatus, setAvyStatus] = useState<"checking" | "ready" | "asleep" | "unconfigured">("checking");
+  const [cloning, setCloning] = useState(false);
+  const [avyPreviewing, setAvyPreviewing] = useState(false);
+  const voiceProfilesHaveAvy = useApp((st) => st.voiceProfiles.some((p) => p.engine === "avyclone"));
+  const readingTexts = useMemo(() => readingTextsFor(prefs.lang ?? "fr"), [prefs.lang]);
+  const readingText = readingTexts[readIdx % readingTexts.length];
+
+  /* état du serveur de clonage (cet appel le réveille s'il dort) */
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = (await fbIdToken()) ?? "";
+        const res = await fetch("/api/voicestudio/clone-free", {
+          headers: token ? { "x-avy-idtoken": token } : {},
+        });
+        if (!res.ok) throw new Error("status");
+        const d = (await res.json()) as { configured?: boolean; ready?: boolean; reachable?: boolean };
+        if (cancelled) return;
+        setAvyStatus(!d.configured ? "unconfigured" : d.ready ? "ready" : "asleep");
+      } catch {
+        if (!cancelled) setAvyStatus("unconfigured");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   /* disponibilité ElevenLabs (option) */
   useEffect(() => {
     let cancelled = false;
@@ -911,7 +952,11 @@ function CloneTab() {
   const startRecording = async () => {
     setAnalysis(null);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // réduction de bruit et annulation d'écho du navigateur ; pas de gain
+      // automatique (il pompe le niveau et dégrade le timbre)
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false },
+      });
       const rec = new MediaRecorder(stream);
       chunks.current = [];
       rec.ondataavailable = (e) => {
@@ -922,11 +967,13 @@ function CloneTab() {
         setRecordedBlob(blob);
         setRecordedUrl(URL.createObjectURL(blob));
         stream.getTracks().forEach((t) => t.stop());
+        void prepareRecording(blob);
       };
       rec.start();
       mediaRecorder.current = rec;
       setRecording(true);
       setRecordedBlob(null);
+      setPrepared(null);
       setSeconds(0);
       timerRef.current = setInterval(() => setSeconds((s) => s + 1), 1000);
     } catch {
@@ -942,6 +989,121 @@ function CloneTab() {
     mediaRecorder.current?.stop();
     setRecording(false);
     if (timerRef.current) clearInterval(timerRef.current);
+  };
+
+  /* nettoie l'enregistrement (bruit, silences, niveau) et mesure sa qualité */
+  const prepareRecording = async (blob: Blob) => {
+    setPreparing(true);
+    try {
+      const { wav, quality } = await prepareReferenceBlob(blob);
+      setPrepared({ wav, quality });
+    } catch (e) {
+      setPrepared(null);
+      toast({
+        title: "Enregistrement illisible",
+        description: e instanceof Error ? e.message : "Réessayez.",
+        variant: "destructive",
+      });
+    } finally {
+      setPreparing(false);
+    }
+  };
+
+  /* ---------- clonage IA RÉEL (AvyClone, gratuit, open source) ---------- */
+  const cloneAvy = async () => {
+    if (!prepared || !name.trim()) return;
+    setCloning(true);
+    try {
+      const token = (await fbIdToken()) ?? "";
+      // la transcription n'est fiable que si la personne a lu le texte affiché
+      // en entier et que l'échantillon n'a pas été tronqué
+      const useText = readExactly && prepared.quality.seconds < REF_MAX_SECONDS - 0.3;
+      const form = new FormData();
+      form.append("audio", prepared.wav, "reference.wav");
+      form.append("ref_text", useText ? readingText : "");
+      form.append("x_vector_only", useText ? "false" : "true");
+      const res = await fetch("/api/voicestudio/clone-free", {
+        method: "POST",
+        headers: token ? { "x-avy-idtoken": token } : {},
+        body: form,
+      });
+      const data = (await res.json()) as { ok?: boolean; providerVoiceId?: string; error?: string };
+      if (!res.ok || !data.ok || !data.providerVoiceId) {
+        throw new Error(data.error ?? "Clonage refusé.");
+      }
+      const id = uuidv4();
+      // l'échantillon reste sur cet appareil : permet de ré-enregistrer la voix
+      // automatiquement si le serveur gratuit redémarre
+      await idbPutVoiceRef({
+        id,
+        blob: prepared.wav,
+        refText: useText ? readingText : "",
+        savedAt: Date.now(),
+      }).catch(() => null);
+      upsertVoiceProfile({
+        id,
+        name: name.trim(),
+        engine: "avyclone",
+        lang: prefs.lang ?? "fr",
+        voice: data.providerVoiceId,
+        providerVoiceId: data.providerVoiceId,
+        label: name.trim(),
+        rate: 1,
+        pitch: 1,
+        volume: 1,
+        style: "",
+        color: randomColor(),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        clonedFrom: "avyclone",
+        refText: useText ? readingText : "",
+      });
+      toast({
+        title: "Voix clonée 🎙️ (IA)",
+        description: `« ${name.trim()} » est prête. Écoutez l'aperçu, puis sélectionnez-la dans le lecteur.`,
+      });
+      setName("");
+      return id;
+    } catch (e) {
+      toast({
+        title: "Clonage impossible",
+        description: e instanceof Error ? e.message : "Réessayez dans un instant.",
+        variant: "destructive",
+      });
+    } finally {
+      setCloning(false);
+    }
+  };
+
+  /* aperçu strict de la voix clonée : jamais de bascule silencieuse sur une autre voix */
+  const previewAvy = async () => {
+    const mine = useApp.getState().voiceProfiles.filter((p) => p.engine === "avyclone");
+    const profile = mine.sort((a, b) => b.createdAt - a.createdAt)[0];
+    if (!profile) return;
+    setAvyPreviewing(true);
+    try {
+      const blob = await ttsManager.synthesizeForExport("avyclone", sampleSentence(profile.lang), {
+        engine: "avyclone",
+        lang: profile.lang,
+        personaId: null,
+        voiceProfile: profile,
+        rate: 1,
+        pitch: 1,
+        volume: 1,
+      });
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.onended = () => URL.revokeObjectURL(url);
+      await audio.play();
+    } catch (e) {
+      toast({
+        title: "Aperçu impossible",
+        description: e instanceof Error ? e.message : "Le serveur de clonage ne répond pas.",
+        variant: "destructive",
+      });
+    } finally {
+      setAvyPreviewing(false);
+    }
   };
 
   /* ---------- clonage NATIF (analyse locale, gratuit) ---------- */
@@ -1117,9 +1279,10 @@ function CloneTab() {
                 <Mic className="size-5 text-primary" /> Enregistrez votre voix
               </h2>
               <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted-foreground">
-                Lisez un texte quelconque, naturellement, pendant 15 à 30 secondes, dans un
-                endroit calme. L&apos;analyse est <strong className="text-foreground">100 % locale</strong> :
-                votre enregistrement ne quitte jamais votre appareil (hauteur, débit, genre).
+                Lisez le texte ci-dessous à voix naturelle (10 à 20 secondes), dans une pièce
+                calme, le téléphone à environ 15 cm de la bouche. L&apos;enregistrement est
+                nettoyé et analysé <strong className="text-foreground">sur votre appareil</strong> ;
+                il n&apos;est envoyé au serveur de clonage que si vous demandez le clonage IA.
               </p>
             </div>
             <Badge variant="secondary" className="gap-1">
@@ -1128,6 +1291,24 @@ function CloneTab() {
           </div>
 
           <div className="mt-5 space-y-4">
+            <div className="rounded-xl border border-primary/30 bg-primary/5 p-4">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <p className="text-xs font-medium uppercase tracking-wide text-primary">Texte à lire</p>
+                {readingTexts.length > 1 && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 text-xs"
+                    onClick={() => setReadIdx((i) => i + 1)}
+                    disabled={recording}
+                  >
+                    Autre texte
+                  </Button>
+                )}
+              </div>
+              <p className="text-base leading-relaxed">{readingText}</p>
+            </div>
+
             <div className="space-y-1.5">
               <Label htmlFor="clone-name">Nom de la voix clonée</Label>
               <Input
@@ -1156,6 +1337,7 @@ function CloneTab() {
                   variant="ghost"
                   onClick={() => {
                     setRecordedBlob(null);
+                    setPrepared(null);
                     setAnalysis(null);
                   }}
                   className="text-muted-foreground"
@@ -1165,11 +1347,31 @@ function CloneTab() {
               )}
             </div>
 
-            {recordedBlob && recordedBlob.size < 25_000 && (
-              <p className="text-xs text-amber-600">
-                Enregistrement très court ({Math.round(recordedBlob.size / 1024)} Ko) : visez au
-                moins 15-30 secondes pour une analyse fiable.
+            {preparing && (
+              <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Loader2 className="size-3.5 animate-spin" /> Nettoyage et analyse de l&apos;enregistrement…
               </p>
+            )}
+            {prepared && (
+              <div
+                className={`rounded-xl border p-3 text-sm ${
+                  prepared.quality.grade === "excellente" || prepared.quality.grade === "bonne"
+                    ? "border-emerald-500/40 bg-emerald-500/5"
+                    : "border-amber-500/40 bg-amber-500/5"
+                }`}
+              >
+                <p className="font-medium">
+                  Qualité de l&apos;échantillon : {prepared.quality.grade}{" "}
+                  <span className="font-normal text-muted-foreground">
+                    ({prepared.quality.seconds} s utiles · rapport signal/bruit {prepared.quality.snrDb} dB)
+                  </span>
+                </p>
+                <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
+                  {prepared.quality.tips.map((t) => (
+                    <li key={t}>{t}</li>
+                  ))}
+                </ul>
+              </div>
             )}
 
             <div className="flex flex-wrap gap-2">
@@ -1179,7 +1381,7 @@ function CloneTab() {
                 className="gap-1.5"
               >
                 {analyzing ? <Loader2 className="size-4 animate-spin" /> : <Waves className="size-4" />}
-                Analyser ma voix (local)
+                Créer une voix proche (gratuit, local)
               </Button>
               {analysis && (
                 <>
@@ -1233,6 +1435,95 @@ function CloneTab() {
                   <p className="mt-1.5 text-xs text-amber-600">{analysis.derived.notes}</p>
                 )}
               </div>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* clonage IA réel : AvyClone (Qwen3-TTS, open source, gratuit) */}
+      <Card className="border-primary/40">
+        <CardContent className="p-5 sm:p-6">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="flex items-center gap-2 text-lg font-semibold">
+                <Sparkles className="size-5 text-primary" /> Clonage IA de ma voix
+                <Badge>Premium</Badge>
+              </h3>
+              <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted-foreground">
+                Une IA open source apprend le timbre de votre voix à partir de l&apos;enregistrement
+                ci-dessus, puis lit vos documents avec{" "}
+                <strong className="text-foreground">votre voix</strong> — sans abonnement à un service
+                payant. Ne clonez que votre propre voix, ou celle d&apos;une personne qui y consent.
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-4 space-y-3">
+            {plan !== "premium" ? (
+              <div className="text-center">
+                <p className="text-sm text-muted-foreground">
+                  Le clonage IA est inclus dans le plan Premium (1 399 FCFA/mois). La « voix proche »
+                  ci-dessus reste gratuite.
+                </p>
+                <Button className="mt-3" onClick={() => useApp.getState().setUpgradeOpen(true)}>
+                  Passer à Premium
+                </Button>
+              </div>
+            ) : avyStatus === "checking" ? (
+              <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" /> Connexion au serveur de clonage…
+              </p>
+            ) : avyStatus === "unconfigured" ? (
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                Le serveur de clonage n&apos;est pas encore branché. L&apos;administrateur doit le
+                déployer (guide : <code>clone-server/README.md</code>) puis renseigner{" "}
+                <code>AVY_CLONE_URL</code> et <code>AVY_CLONE_TOKEN</code>. En attendant, utilisez la
+                « voix proche » gratuite.
+              </p>
+            ) : (
+              <>
+                {avyStatus === "asleep" && (
+                  <p className="text-xs text-amber-600">
+                    Le serveur de clonage est en veille ou en cours de chargement : le premier clonage
+                    peut prendre 1 à 3 minutes. Patientez, c&apos;est normal.
+                  </p>
+                )}
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
+                  <div>
+                    <Label htmlFor="read-exact" className="text-sm">
+                      J&apos;ai lu exactement le texte affiché
+                    </Label>
+                    <p className="text-xs text-muted-foreground">
+                      Améliore nettement la ressemblance. Désactivez si vous avez lu autre chose.
+                    </p>
+                  </div>
+                  <Switch id="read-exact" checked={readExactly} onCheckedChange={setReadExactly} />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    onClick={cloneAvy}
+                    disabled={!prepared || !name.trim() || cloning || prepared.quality.seconds < 5}
+                    className="gap-1.5"
+                  >
+                    {cloning ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
+                    {cloning ? "Clonage en cours…" : "Cloner ma voix (IA)"}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={previewAvy}
+                    disabled={avyPreviewing || !voiceProfilesHaveAvy}
+                    className="gap-1.5"
+                  >
+                    {avyPreviewing ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}
+                    Écouter ma voix clonée
+                  </Button>
+                </div>
+                {!prepared && (
+                  <p className="text-xs text-muted-foreground">
+                    Enregistrez d&apos;abord votre voix et donnez-lui un nom.
+                  </p>
+                )}
+              </>
             )}
           </div>
         </CardContent>
